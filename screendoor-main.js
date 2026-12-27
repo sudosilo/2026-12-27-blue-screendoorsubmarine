@@ -1,7 +1,7 @@
 // BLUE PHONE EDIT
 // Screen Door Submarine. World units are meters: x east, y up, z south, sea surface at zero.
 import * as T from './vendor/screendoor-three.js';
-import * as M from './screendoor-models.js?v=2';
+import * as M from './screendoor-models.js?v=3';
 
 const $ = (id) => document.getElementById(id), clamp = (v, a, b) => v < a ? a : v > b ? b : v, lerp = (a, b, t) => a + (b - a) * t;
 const FT = 3.28084, KN = 1.94384, D2R = Math.PI / 180;
@@ -97,16 +97,18 @@ function base(x, z) {
 function vnoise(x, z, s) { const i = Math.floor(x), j = Math.floor(z); let f = x - i, g = z - j; f = f * f * (3 - 2 * f); g = g * g * (3 - 2 * g); return lerp(lerp(M.hash(i, s, j), M.hash(i + 1, s, j), f), lerp(M.hash(i, s, j + 1), M.hash(i + 1, s, j + 1), f), g) * 2 - 1; }
 const OCT = [[170, 5.5], [66, 2.7], [25, 1.25], [9, .5], [3.4, .22]];
 function detail(x, z, slope, cell) { let v = 0; const k = (.22 + Math.min(slope, 1.2) * 1.9) * site.rough; for (let o = 0; o < 5; o++) { const L = OCT[o][0]; if (L < cell * 2) break; v += vnoise(x / L, z / L, o + 11) * OCT[o][1]; } return v * k; }
-function ground(x, z) { const b = base(x, z), sl = Math.hypot(base(x + 12, z) - b, base(x, z + 12) - b) / 12; return b + detail(x, z, sl, 1); }
+let craters = [];
+function scar(x, z) { let v = 0; for (const c of craters) { const dx = x - c.x, dz = z - c.z; if (Math.abs(dx) > c.r * 1.9 || Math.abs(dz) > c.r * 1.9) continue; const q = Math.hypot(dx, dz) / c.r * (1 + vnoise(x / 5, z / 5, 31) * .12); v += q < 1 ? -c.d * (1 - q * q) : 0; v += c.d * .3 * Math.exp(-(((q - 1.12) / .24) ** 2)); } return v; }
+function ground(x, z) { const b = base(x, z), sl = Math.hypot(base(x + 12, z) - b, base(x, z + 12) - b) / 12; return b + detail(x, z, sl, 1) + (craters.length ? scar(x, z) : 0); }
 
 const CH = 64, chunks = new Map(); let RAD = 480;
 let scat, scatFlat;
 function buildChunk(cx, cz, cell) {
-  const n = CH / cell, w = n + 4, st = cell / 2, x0 = cx * CH, z0 = cz * CH, B = new Float32Array(w * w), H = new Int32Array(w * w), S = new Float32Array(w * w);
+  const near = craters.some((c) => Math.abs(c.x - (cx + .5) * CH) < CH && Math.abs(c.z - (cz + .5) * CH) < CH), n = CH / cell, w = n + 4, st = cell / 2, x0 = cx * CH, z0 = cz * CH, B = new Float32Array(w * w), H = new Int32Array(w * w), S = new Float32Array(w * w);
   for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) B[j * w + i] = base(x0 + (i - 1.5) * cell, z0 + (j - 1.5) * cell);
   for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) {
     const q = j * w + i, a = i < w - 1 ? B[q + 1] - B[q] : B[q] - B[q - 1], b = j < w - 1 ? B[q + w] - B[q] : B[q] - B[q - w], sl = Math.hypot(a, b) / cell;
-    S[q] = sl; H[q] = Math.round((B[q] + detail(x0 + (i - 1.5) * cell, z0 + (j - 1.5) * cell, sl, cell)) / st);
+    S[q] = sl; H[q] = Math.round((B[q] + detail(x0 + (i - 1.5) * cell, z0 + (j - 1.5) * cell, sl, cell) + (near ? scar(x0 + (i - 1.5) * cell, z0 + (j - 1.5) * cell) : 0)) / st);
   }
   const y0 = H[(w >> 1) * w + (w >> 1)] * st, P = [], C = [];
   const ch = new Int32Array(w * w * 4); // corner heights: 00 01 11 10 as (x,z)
@@ -120,25 +122,26 @@ function buildChunk(cx, cz, cell) {
   }
   const v = (x, h, z) => P.push(x * cell, h * st - y0, z * cell), paint = (c, k, m) => { const r = Math.min(255, (c >> 16) * k), g = Math.min(255, (c >> 8 & 255) * k), b = Math.min(255, (c & 255) * k); for (let i = 0; i < m; i++) C.push(r, g, b); };
   const wx = (i) => Math.round(x0 / cell) + i, wz = (j) => Math.round(z0 / cell) + j;
-  const wall = (x1, z1, x2, z2, t1, t2, b1, b2, i, j) => {
+  const wall = (x1, z1, x2, z2, t1, t2, b1, b2, i, j, seam) => {
     if (t1 <= b1 && t2 <= b2) return; v(x1, t1, z1); v(x1, b1, z1); v(x2, b2, z2); v(x1, t1, z1); v(x2, b2, z2); v(x2, t2, z2);
+    if (seam && S[(j + 2) * w + i + 2] < .5) { paint(site.sand[(M.hash(wx(i), 1, wz(j)) * site.sand.length) | 0], 1.25, 6); return; }
     const lay = Math.floor((t1 * st + vnoise(wx(i) * cell / 30, wz(j) * cell / 30, 4) * 3) / 2.2); const c = site.rock[(M.hash(lay, 3, 1) * site.rock.length) | 0]; paint(c, .86 + M.hash(wx(i), lay, wz(j)) * .2, 6);
   };
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const q = (j + 2) * w + i + 2, a = ch[q * 4], b = ch[q * 4 + 1], c = ch[q * 4 + 2], d = ch[q * 4 + 3];
     if (a + c > b + d ? a !== c : b === d) { v(i, a, j); v(i, b, j + 1); v(i + 1, d, j); v(i, b, j + 1); v(i + 1, c, j + 1); v(i + 1, d, j); }
     else { v(i, a, j); v(i, b, j + 1); v(i + 1, c, j + 1); v(i, a, j); v(i + 1, c, j + 1); v(i + 1, d, j); }
-    const X = wx(i), Z = wz(j), mx = X * cell, mz = Z * cell, rk = S[q] + vnoise(mx / 34, mz / 34, 21) * .22 > .52, set = rk ? site.rock : site.sand;
+    const X = wx(i), Z = wz(j), mx = X * cell, mz = Z * cell, rk = S[q] + vnoise(mx / 34, mz / 34, 21) * .22 > .52 || (near && craters.some((c) => Math.hypot(c.x - mx, c.z - mz) < c.r * (.55 + M.hash(X, 8, Z) * .4))), set = rk ? site.rock : site.sand;
     const pick = clamp((vnoise(mx / 41, mz / 41, 7) + 1) * .5 + (M.hash(X, 1, Z) - .5) * .45, 0, .999), col = set[(pick * set.length) | 0];
     paint(col, .93 + M.hash(X, 2, Z) * .13, 6);
     // walls on the east and south side of this tile, plus skirts at the chunk edge
     const e = (q + 1) * 4, s = (q + w) * 4, ww = (q - 1) * 4, nn = (q - w) * 4, k = 5;
-    if (i === n - 1) wall(i + 1, j + 1, i + 1, j, c, d, Math.min(ch[e + 1], c) - k, Math.min(ch[e], d) - k, i, j);
+    if (i === n - 1) wall(i + 1, j + 1, i + 1, j, c, d, Math.min(ch[e + 1], c) - k, Math.min(ch[e], d) - k, i, j, 1);
     else { wall(i + 1, j + 1, i + 1, j, c, d, ch[e + 1], ch[e], i, j); wall(i + 1, j, i + 1, j + 1, ch[e], ch[e + 1], d, c, i, j); }
-    if (i === 0) wall(0, j, 0, j + 1, a, b, Math.min(ch[ww + 3], a) - k, Math.min(ch[ww + 2], b) - k, i, j);
-    if (j === n - 1) wall(i, j + 1, i + 1, j + 1, b, c, Math.min(ch[s], b) - k, Math.min(ch[s + 3], c) - k, i, j);
+    if (i === 0) wall(0, j, 0, j + 1, a, b, Math.min(ch[ww + 3], a) - k, Math.min(ch[ww + 2], b) - k, i, j, 1);
+    if (j === n - 1) wall(i, j + 1, i + 1, j + 1, b, c, Math.min(ch[s], b) - k, Math.min(ch[s + 3], c) - k, i, j, 1);
     else { wall(i, j + 1, i + 1, j + 1, b, c, ch[s], ch[s + 3], i, j); wall(i + 1, j + 1, i, j + 1, ch[s + 3], ch[s], c, b, i, j); }
-    if (j === 0) wall(i + 1, 0, i, 0, d, a, Math.min(ch[nn + 2], d) - k, Math.min(ch[nn + 1], a) - k, i, j);
+    if (j === 0) wall(i + 1, 0, i, 0, d, a, Math.min(ch[nn + 2], d) - k, Math.min(ch[nn + 1], a) - k, i, j, 1);
   }
   if (cell <= 2) { // life and loose rock
     const D = site.decor, m = 5 + (M.hash(cx, 77, cz) * 9 | 0);
@@ -159,7 +162,7 @@ function stream(budget) {
     const key = cx + ',' + cz; let old = chunks.get(key); const hy = old ? old.y : base(mx, mz), d = Math.hypot(flat, Math.max(0, Math.abs(hy - c.y) - (old ? old.span : 40)));
     if (d > RAD + 40) continue; seen.add(key);
     const nd = Math.max(0, d - 40), cell = nd < 34 ? 1 : nd < 130 ? 2 : nd < 270 ? 4 : 8;
-    if (!old || old.cell !== cell) want.push([d + (old ? 220 : 0), cx, cz, cell, key]);
+    if (!old || old.cell !== cell) want.push([d + (old && old.cell ? 220 : 0), cx, cz, cell, key]);
   }
   for (const [k, o] of chunks) if (!seen.has(k)) { scene.remove(o.mesh); o.mesh.geometry.dispose(); chunks.delete(k); }
   want.sort((a, b) => a[0] - b[0]); const t0 = performance.now();
@@ -194,10 +197,10 @@ function placeFinds() {
 let clock = 0, found = store.get('found', {}), mode = 'sub', warp = 1, nose = false, scaleOn = false, lost = false, ready = false, wantLaunch = false, ballWas = 0;
 const S = {}, D = { on: false }, input = { x: 0, y: 0, thr: 0, ball: 0, lift: 0, tilt: 0 };
 let noise = 0, pingHeat = 0, whale = null, whaleWait = 40, ping = null, calm = 0;
-const orbit = { yaw: 145, el: 24, dist: 225 }, orbitD = { yaw: 160, el: 20, dist: 8.5 }; const orb = () => mode === 'sub' ? orbit : orbitD;
+const orbit = { yaw: 145, el: 24, dist: 225 }, orbitD = { yaw: 160, el: 20, dist: 8.5 }; const orbitT = { yaw: 180, el: 14, dist: 11 }; const orb = () => mode === 'sub' ? orbit : mode === 'drone' ? orbitD : orbitT;
 function resetSub() {
   const [la, lo, dp, hd] = site.start, [x, z] = toXZ(site, la, lo);
-  Object.assign(S, { x, z, y: -dp, hd, pitch: 0, roll: 0, v: 0, vy: 0, yr: 0, hull: 100, by: 0, pr: 0, dig: 0, down: false, cool: 0, splash: 0, park: 0, f: null }); clearBits(); resetGauge(); airCam = false; shake = 0; Object.assign(D, { on: false }); mode = 'sub'; rov.visible = false; lost = false; $('lost').hidden = true; whale = null; whaleWait = 40; pingHeat = 0; wantLaunch = false; setSlider(1, 0); setSlider(2, 0); setWarp(1); labels();
+  Object.assign(S, { x, z, y: -dp, hd, pitch: 0, roll: 0, v: 0, vy: 0, yr: 0, hull: 100, by: 0, pr: 0, dig: 0, down: false, cool: 0, splash: 0, park: 0, f: null }); clearBits(); resetGauge(); tubes = 4; reload = 0; endTorp(); airCam = false; shake = 0; Object.assign(D, { on: false }); mode = 'sub'; rov.visible = false; lost = false; $('lost').hidden = true; whale = null; whaleWait = 40; pingHeat = 0; wantLaunch = false; setSlider(1, 0); setSlider(2, 0); setWarp(1); labels();
 }
 const fwd = (h) => [Math.sin(h * D2R), -Math.cos(h * D2R)];
 
@@ -205,7 +208,7 @@ const fwd = (h) => [Math.sin(h * D2R), -Math.cos(h * D2R)];
 // and ribs that leave the water lose their lift and pull that end back down.
 const RIBS = [[-82, 2], [-68, 7], [-48, 6], [-25, 6.4], [0, 6.4], [25, 6.4], [48, 6.4], [68, 6.2], [80, 4.8]], IN = 12 / (170 * 170);
 function stepSub(dt, active) {
-  const st = active ? input : { x: 0, y: 0, thr: 0, ball: S.park }, vmax = 10.3;
+  const st = active === 'auto' ? { x: 0, y: 0, thr: input.thr, ball: input.ball } : active ? input : { x: 0, y: 0, thr: 0, ball: S.park }, vmax = 10.3;
   const tgt = st.thr >= 0 ? st.thr * vmax : st.thr * 3.5; S.v += (tgt - S.v) * (1 - Math.exp(-dt / 13)); if (S.down) S.v *= Math.exp(-dt * .5);
   if (Math.abs(S.v) < .02 && !tgt) S.v = 0;
   const turn = st.x * S.v / 300 / D2R; S.yr += (turn - S.yr) * (1 - Math.exp(-dt / 3.5)); if (S.down) S.yr *= Math.exp(-dt); S.hd = (S.hd + S.yr * dt + 360) % 360;
@@ -259,7 +262,7 @@ function flop(v, q, fx, fz) {
   if (v > 4.5) { S.hull -= (v - 4) * 1.2; toast('Belly flop. The whole crew spilled their coffee.'); }
 }
 // ---------- Loose bits: silt, spray, foam and bubbles share one pool ----------
-const BN = 1100, bits = Array.from({ length: BN }, () => ({ k: -1 })); let bitI = 0, bitsM, shake = 0, airCam = false; const bo = new T.Object3D(), bc = new T.Color(), rnd = (r) => (Math.random() - .5) * 2 * r;
+const BN = 1500, bits = Array.from({ length: BN }, () => ({ k: -1 })); let bitI = 0, bitsM, shake = 0, airCam = false; const bo = new T.Object3D(), bc = new T.Color(), rnd = (r) => (Math.random() - .5) * 2 * r;
 function bit(k, x, y, z, vx, vy, vz, size, life, c) { const b = bits[bitI = (bitI + 1) % BN]; b.k = k; b.x = x; b.y = y; b.z = z; b.vx = vx; b.vy = vy; b.vz = vz; b.s = size; b.l = life; b.t = 0; b.r = Math.random() * 6.3; bc.setRGB((c >> 16) / 255, (c >> 8 & 255) / 255, (c & 255) / 255, T.LinearSRGBColorSpace); bitsM?.setColorAt(bitI, bc); if (bitsM) bitsM.instanceColor.needsUpdate = true; }
 function silt(x, z, n, pow) { const g = ground(x, z), c = site.sand; for (let i = 0; i < n; i++) { const a = Math.random() * 6.283, q = Math.random(), v = (.4 + Math.random()) * pow; bit(0, x + Math.cos(a) * q * 9, g + Math.random() * 2, z + Math.sin(a) * q * 9, Math.cos(a) * v * 2.1, (.2 + Math.random()) * pow * 1.05, Math.sin(a) * v * 2.1, (.6 + Math.random() * 1.5) * Math.min(3.4, .4 + pow * .42), 7 + Math.random() * 11, c[Math.random() * c.length | 0]); } }
 const foam = (x, z, s) => bit(2, x, 0, z, rnd(.5), 0, rnd(.5), s, 4 + Math.random() * 4, 0xffffff);
@@ -272,11 +275,85 @@ function stepBits(dt) {
     last = i + 1; const u = b.t / b.l; let s = b.s, flat = 1;
     if (b.k === 1) { b.vy -= 9.81 * dt; if (b.y < -.6 && b.vy < 0) { b.k = 2; b.t = 0; b.l = 3; b.vx *= .1; b.vz *= .1; } }
     else if (b.k === 2) { b.y = wave(b.x, b.z) + .15; s *= (.6 + u) * Math.min(1, (1 - u) * 2.2); flat = .16; }
+    else if (b.k === 4) { const d = Math.exp(-dt * 2.6); b.vx *= d; b.vy *= d; b.vz *= d; s *= (.5 + 1.5 * Math.sqrt(u)) * (1 - u * u); }
+    else if (b.k === 5) { const d = Math.exp(-dt * .9); b.vx *= d; b.vz *= d; b.vy = b.vy * d - 1.1 * dt; s *= Math.min(1, (1 - u) * 4); b.r += dt; }
     else if (b.k === 3) { b.vy += (3 - b.vy) * dt; const d = Math.exp(-dt); b.vx *= d; b.vz *= d; if (b.y > -1) b.k = -1; }
     else { const d = Math.exp(-dt * .95); b.vx *= d; b.vz *= d; b.vy = b.vy * d - .05 * dt; s *= (.45 + 1.15 * Math.sqrt(u)) * Math.min(1, (1 - u) * 1.8); }
     b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; bo.position.set(b.x, b.y, b.z); bo.rotation.set(0, b.r, 0); bo.scale.set(s, s * flat, s); bo.updateMatrix(); bitsM.setMatrixAt(i, bo.matrix);
   }
   bitsM.count = last; bitsM.visible = last > 0; bitsM.instanceMatrix.needsUpdate = true;
+}
+// ---------- Torpedoes: nineteen feet long, wire guided, true to size next to the boat ----------
+const TP = { on: false, boom: 0, boomT: 0, x: 0, y: 0, z: 0, hd: 0, pitch: 0, v: 0, vy: 0 }; let tubes = 4, reload = 0, torpM, torpProp, flash = 0, targets = [], sunk = store.get('sunk', 0), clearT = 0; const flashAt = new T.Vector3(), targetG = new T.Group(); scene.add(targetG);
+function endTorp() { TP.on = false; TP.boom = 0; if (torpM) torpM.visible = false; if (mode === 'torp') { mode = 'sub'; setStick(0, 0); labels(); } tubeLabel(); }
+function tubeLabel() { const b = $('kFire'); b.querySelector('b').textContent = mode === 'torp' && TP.on ? 'Blow it' : 'Fire'; [...b.querySelectorAll('i')].forEach((e, i) => e.className = i < tubes ? 'on' : ''); b.classList.toggle('dry', !tubes && mode !== 'torp'); }
+function fire() {
+  audio(); if (lost || !ready) return; if (mode === 'torp') { if (TP.on) explode(null); return; }
+  if (mode === 'drone') { toast('Recall the drone first. It is in the line of fire.'); return; } if (!tubes) { toast('Tubes are loading.'); return; }
+  const [fx, fz] = fwd(S.hd), sp = Math.sin(S.pitch * D2R), cp = Math.cos(S.pitch * D2R), side = tubes % 2 ? 1 : -1; tubes--; if (reload <= 0) reload = 11; noise = 1; pingHeat += .8; shake = Math.min(1, shake + .22); if (scaleOn) $('scaleB').click();
+  Object.assign(TP, { on: true, boom: 0, boomT: 0, x: S.x + fx * cp * 90 - fz * side * 2.2, y: S.y + sp * 90 - 1.2, z: S.z + fz * cp * 90 + fx * side * 2.2, hd: S.hd, pitch: S.pitch, v: Math.max(0, S.v) + 9, t: 0, lock: null, big: false, hr: 0, pr: 0 }); orbitT.yaw = 180; orbitT.el = 14; orbitT.dist = 11;
+  for (let i = 0; i < 40; i++) bit(3, TP.x - fx * 4 + rnd(2), TP.y + rnd(1.5), TP.z - fz * 4 + rnd(2), fx * 5 + rnd(3), rnd(2), fz * 5 + rnd(3), .25 + Math.random() * .6, 2 + Math.random() * 3, 0xffffff);
+  mode = 'torp'; torpM.visible = true; setStick(0, 0); setWarp(1); wantLaunch = false; labels(); tubeLabel(); rush(1.1, .5, 700); blip(260, 1.2, .2, 'sawtooth', 620); toast('Torpedo away. Steer it with the stick. Tap Blow it to set it off early.', 5);
+}
+function stepTorp(dt) {
+  if (tubes < 4 && (reload -= dt) <= 0) { tubes++; reload = tubes < 4 ? 11 : 0; blip(180, .16, .2, 'square', 90); tubeLabel(); }
+  if (mode !== 'torp') return;
+  if (TP.boom > 0) { TP.boomT += dt; if ((TP.boom -= dt) <= 0) { endTorp(); } return; }
+  const n = Math.max(1, Math.ceil(dt / .03)), h = dt / n;
+  for (let k = 0; k < n && TP.on; k++) {
+    TP.t += h; TP.v += (28.3 - TP.v) * (1 - Math.exp(-h / 1.1)); let tx = input.x * 34, ty = -input.y * 30;
+    if (!input.x && !input.y) { // hands off: the seeker takes the nearest target it can see ahead
+      let best = null, bs = 1e9; for (const t of targets) if (!t.dead) { const dx = t.x - TP.x, dy = t.y - TP.y, dz = t.z - TP.z, d = Math.hypot(dx, dy, dz), a = Math.atan2(dx, -dz) / D2R; let da = ((a - TP.hd + 540) % 360) - 180, dp = Math.asin(clamp(dy / d, -1, 1)) / D2R - TP.pitch; if (d < 1100 && Math.abs(da) < 42 && Math.abs(dp) < 50 && d + Math.abs(da) * 8 < bs) { bs = d + Math.abs(da) * 8; best = [t, da, dp, d]; } }
+      if (best) { tx = clamp(best[1] * 2.2, -34, 34); ty = clamp(best[2] * 2.2, -30, 30); if (TP.lock !== best[0]) { TP.lock = best[0]; toast('Seeker has it. Hands off and it runs itself in.', 3); blip(1500, .09, .16); setTimeout(() => blip(1900, .12, .16), 120); } } else { TP.lock = null; ty = clamp(-TP.pitch * .8, -14, 14); }
+    }
+    TP.hr += (tx - TP.hr) * (1 - Math.exp(-h / .22)); TP.pr += (ty - TP.pr) * (1 - Math.exp(-h / .22)); TP.hd = (TP.hd + TP.hr * h + 360) % 360; TP.pitch = clamp(TP.pitch + TP.pr * h, -70, 70); if (TP.y > -1.6) { TP.y = -1.6; TP.pitch = Math.min(0, TP.pitch); }
+    const [fx, fz] = fwd(TP.hd), cp = Math.cos(TP.pitch * D2R); TP.x += fx * cp * TP.v * h; TP.z += fz * cp * TP.v * h; TP.y += Math.sin(TP.pitch * D2R) * TP.v * h;
+    let hit = null; for (const t of targets) if (!t.dead) { const a = t.hd * D2R, dx = TP.x - t.x, dz = TP.z - t.z, u = dx * Math.sin(a) - dz * Math.cos(a), w = dx * Math.cos(a) + dz * Math.sin(a); if (t.kind === 'hulk' ? Math.abs(u) < 22 && Math.abs(w) < 7.5 && TP.y > -6.5 : Math.hypot(dx, dz, TP.y - t.y) < 4) hit = t; }
+    if (hit) { explode(hit); break; }
+    { const [bx, bz] = fwd(S.hd), u = clamp((TP.x - S.x) * bx + (TP.z - S.z) * bz, -83, 83); if (TP.t > 2.5 && Math.hypot(TP.x - S.x - bx * u, TP.z - S.z - bz * u, TP.y - S.y - u * Math.sin(S.pitch * D2R)) < 7) { explode(null); break; } }
+    if (floorAt(TP.x, TP.z, TP.y) > TP.y - .4 || TP.t > 75) { explode(null); break; }
+    if (whale && Math.hypot(whaleM.position.x - TP.x, whaleM.position.y - TP.y, whaleM.position.z - TP.z) < 90) whale.t = Math.max(whale.t, 76);
+  }
+  if (!TP.on) return; const [fx, fz] = fwd(TP.hd), c = Math.cos(TP.pitch * D2R), u = Math.sin(TP.pitch * D2R); torpM.position.set(TP.x, TP.y, TP.z); torpM.rotation.set(-TP.hr * .012, (90 - TP.hd) * D2R, TP.pitch * D2R, 'YZX'); torpProp.rotation.x += dt * 40;
+  for (let i = 0; i < 3; i++) { const b = 3.1 + Math.random() * TP.v * dt; bit(3, TP.x - fx * c * b + rnd(.14), TP.y - u * b + rnd(.14), TP.z - fz * c * b + rnd(.14), rnd(.5), rnd(.4), rnd(.5), .05 + Math.random() * .1, .9 + Math.random() * 1.6, 0xffffff); } if (TP.y > -3) foam(TP.x - fx * 3, TP.z - fz * 3, .5 + Math.random());
+}
+function explode(t) {
+  const x = TP.x, z = TP.z, g = ground(x, z), y = Math.max(TP.y, g + .4), high = y - g, [fx, fz] = fwd(TP.hd); TP.on = false; TP.y = y; TP.boom = t ? 4.6 : 3.4; TP.boomT = 0; TP.big = !!t; TP.ca = (TP.hd + 180 + 24) * D2R; torpM.visible = false; tubeLabel(); setStick(0, 0);
+  flash = 1; flashAt.set(x, y + 1.5, z); shock.position.copy(flashAt); shock.userData.t = 0; shock.visible = true;
+  const away = Math.hypot(x - S.x, y - S.y, z - S.z); shake = 1; noise = 1; pingHeat += 2; blip(52, 1.6, .9, 'triangle', 22); rush(3, .85, 420); setTimeout(() => rush(3.5, .35, 200), Math.min(1500, away / 1.5) + 250);
+  const fireC = [0xffffff, 0xfff3b0, 0xffd257, 0xff9a3c, 0xf26a2e];
+  for (let i = 0; i < 95; i++) { const a = Math.random() * 6.283, e = Math.asin(Math.random() * 2 - 1), v = 6 + Math.random() * 20; bit(4, x, y, z, Math.cos(a) * Math.cos(e) * v, Math.sin(e) * v + 3, Math.sin(a) * Math.cos(e) * v, 1.6 + Math.random() * 3, .5 + Math.random() * .8, fireC[Math.random() * 5 | 0]); }
+  for (let i = 0; i < 230; i++) { const a = Math.random() * 6.283, v = Math.random() * 11; bit(3, x + rnd(4), y + rnd(4), z + rnd(4), Math.cos(a) * v, 2 + Math.random() * 12, Math.sin(a) * v, .4 + Math.random() * 1.8, 3 + Math.random() * 5, Math.random() < .35 ? 0xd6f0fa : 0xffffff); }
+  if (high < 16) { const near2 = 1 - high / 16; silt(x, z, 260 * near2 | 0, 4 + 5 * near2); if (high < 9 && !t) { const k = 1 - high / 14; craters.push({ x: Math.round(x), z: Math.round(z), r: 15 * k, d: 5.2 * k }); craters = craters.slice(-40); store.set('craters-' + site.id, craters); for (const o of chunks.values()) if (Math.abs(o.mesh.position.x + 32 - x) < 72 && Math.abs(o.mesh.position.z + 32 - z) < 72) o.cell = 0; } }
+  if (y > -42) { const k = 1 + y / 42; for (let i = 0; i < 230 * k; i++) { const a = Math.random() * 6.283, q = Math.sqrt(Math.random()) * 7, v = (1 - q / 9) * (14 + Math.random() * 20) * (.45 + k * .55); bit(1, x + Math.cos(a) * q, 0, z + Math.sin(a) * q, Math.cos(a) * (1 + q * .5), v, Math.sin(a) * (1 + q * .5), .7 + Math.random() * 2, 9, Math.random() < .3 ? 0xcdeefa : 0xffffff); } for (let i = 0; i < 40; i++) foam(x + rnd(20), z + rnd(20), 2 + Math.random() * 6); }
+  if (whale && Math.hypot(whaleM.position.x - x, whaleM.position.z - z) < 900) whale.t = Math.max(whale.t, 76);
+  if (away < 150) { const [bx, bz] = fwd(S.hd), u = clamp((x - S.x) * bx + (z - S.z) * bz, -83, 83), d = Math.hypot(x - S.x - bx * u, z - S.z - bz * u, y - S.y - u * Math.sin(S.pitch * D2R)); if (d < 75) { S.hull -= 70 * (1 - d / 75) ** 1.3; S.pr += (u > 0 ? -1 : 1) * 3 * (1 - d / 75); toast('That was too close to home. The blast hit our own hull.'); } }
+  if (t) kill(t); else if (away >= 150) toast(high < 9 ? 'Hit the bottom. That crater stays on the map.' : 'Clean burst. Nothing there.', 4);
+}
+const shock = new T.Mesh(geo(M.shell()), new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { a: { value: 0 } }, vertexShader: 'varying vec3 n,v;void main(){n=normalize((modelMatrix*vec4(position,0.)).xyz);vec4 w=modelMatrix*vec4(position,1.);v=normalize(cameraPosition-w.xyz);gl_Position=projectionMatrix*viewMatrix*w;}', fragmentShader: 'varying vec3 n,v;uniform float a;void main(){float r=1.-abs(dot(n,v));gl_FragColor=vec4(1.,1.,1.,a*(.08+pow(r,3.)*.9));}' })); shock.visible = false; shock.frustumCulled = false; shock.renderOrder = 3; scene.add(shock);
+// ---------- Practice targets: an old striped hulk on top, big moored floats below ----------
+function newTargets() {
+  targetG.clear(); targets = []; clearT = 0; const spots = [['float', 430, 14], ['hulk', 700, -24], ['float', 800, -8], ['float', 1250, 38], ['hulk', 1500, 20]];
+  spots.forEach(([kind, d, a], i) => {
+    const b = (S.hd + a) * D2R, x = S.x + Math.sin(b) * d, z = S.z - Math.cos(b) * d, g = ground(x, z); if (g > -30) return; const t = { kind, x, z, y: kind === 'hulk' ? -1.4 : clamp(S.y - 6 + (i % 3) * 7, g + 16, -24), hd: M.hash(i, x | 0, 3) * 360, heard: false, dead: 0, ph: i * 2 };
+    t.g = new T.Group(); if (kind === 'hulk') { t.parts = [1, -1].map((k) => { const m = new T.Mesh(getGeo(k > 0 ? 'hulkA' : 'hulkB'), mat); t.g.add(m); return m; }); } else { const m = new T.Mesh(getGeo('float'), mat); t.parts = [m]; t.g.add(m); const len = t.y - g - 2, c = new T.Mesh(getGeo('chain'), mat); c.scale.y = len; c.position.y = -2; t.chain = c; t.g.add(c); }
+    targetG.add(t.g); targets.push(t);
+  });
+}
+function kill(t) {
+  t.dead = .001; sunk++; store.set('sunk', sunk); drawLog(); const hulk = t.kind === 'hulk', cols = hulk ? [0xd8433a, 0xf4f1e8, 0x7f8d96, 0x5a6a75] : [0xf5b92e, 0xd8433a, 0xf4f1e8]; if (t.chain) t.chain.visible = false; if (!hulk) t.parts[0].visible = false;
+  for (let i = 0; i < (hulk ? 90 : 60); i++) { const a = Math.random() * 6.283, v = 4 + Math.random() * 15; bit(hulk ? 1 : 5, t.x + rnd(hulk ? 12 : 2), t.y + 1, t.z + rnd(hulk ? 6 : 2), Math.cos(a) * v, hulk ? 8 + Math.random() * 22 : rnd(12), Math.sin(a) * v, .3 + Math.random() * (hulk ? 1.4 : .9), 11, cols[Math.random() * cols.length | 0]); }
+  [523, 659, 880].forEach((f, i) => setTimeout(() => blip(f, .3, .13), 900 + i * 110)); toast(hulk ? 'Direct hit. Broke her back, and both halves are going down.' : 'Direct hit. Float is confetti.', 5); if (targets.every((q) => q.dead)) clearT = 25;
+}
+function stepTargets(dt) {
+  if (shock.visible) { const u = shock.userData, k = (u.t += dt) / .75; shock.scale.setScalar(2 + 74 * Math.pow(Math.min(1, k), .6)); shock.material.uniforms.a.value = Math.max(0, 1 - k); if (k >= 1) shock.visible = false; }
+  if (clearT > 0 && mode === 'sub' && (clearT -= dt) <= 0) { newTargets(); toast('Fresh targets in the water. Ping to find them.'); }
+  for (const t of targets) {
+    if (!t.dead) { const bob = t.kind === 'hulk' ? wave(t.x, t.z) * .7 : Math.sin(clock * .5 + t.ph) * .4; t.g.position.set(t.x, t.y + bob, t.z); t.g.rotation.set(Math.sin(clock * .6 + t.ph) * .03, (90 - t.hd) * D2R, Math.sin(clock * .5 + t.ph) * .02); continue; }
+    if (t.kind !== 'hulk' || t.rest) continue; t.dead += dt; const u = t.dead, fall = u < 1.5 ? 0 : Math.min(7, (u - 1.5) * 1.1); if (t.dy === undefined) t.dy = 0; t.dy -= fall * dt; const f = ground(t.x, t.z) + 2.4 - t.y; if (t.dy < f) { t.dy = f; t.rest = true; silt(t.x, t.z, 160, 5); }
+    const tilt = Math.min(1.15, u * .17); t.parts.forEach((m, i) => { const sg = i ? -1 : 1; m.rotation.z = -sg * (t.rest ? .06 : tilt) * -1; m.position.set(sg * Math.min(9, u * .9), t.rest ? ground(t.x + Math.sin(t.hd * D2R) * sg * 19, t.z - Math.cos(t.hd * D2R) * sg * 19) + 2.2 - t.y - t.dy : -Math.abs(Math.sin(tilt)) * 5, sg * Math.min(3, u * .3)); }); t.g.position.set(t.x, t.y + t.dy, t.z); t.g.rotation.x = t.rest ? .14 : Math.sin(u * .4) * .25;
+    if (!t.rest && Math.random() < dt * 16) bit(3, t.x + rnd(12), t.y + t.dy + 2, t.z + rnd(6), rnd(.6), 2, rnd(.6), .3 + Math.random() * .9, 7, 0xffffff);
+  }
 }
 // ---------- Pressure gauge ----------
 const GMAX = 500, psi = (d) => Math.max(0, d) * 1.459, gAng = (v) => -135 + clamp(v / GMAX, 0, 1.03) * 270; let glass = 0, needle = 0, gTimer = 0;
@@ -332,9 +409,9 @@ function reveal(x, z, r, quiet) {
   }
   if (!quiet) { stamps.push([x | 0, z | 0, r | 0]); if (r > 300) store.set('chart-' + site.id, [...store.get('chart-' + site.id, []), [x | 0, z | 0, r | 0]].slice(-300)); cx2.putImageData(cimg, 0, 0, i0, j0, i1 - i0 + 1, j1 - j0 + 1); }
 }
-const me = () => mode === 'sub' ? S : D;
+const me = () => mode === 'sub' ? S : mode === 'drone' ? D : TP;
 function doPing() {
-  if (lost || !ready || (ping && ping.r < 700)) return; const p = me(), range = mode === 'sub' ? 3200 : 700; pingHeat += mode === 'sub' ? 1 : .25; noise = 1;
+  if (lost || !ready || mode === 'torp' || (ping && ping.r < 700)) return; const p = me(), range = mode === 'sub' ? 3200 : 700; pingHeat += mode === 'sub' ? 1 : .25; noise = 1;
   ping = { x: p.x, z: p.z, r: 0, range, depth: p.y - ground(p.x, p.z), t: 0, back: false }; blip(1180, 1.1, .3); calm = 0;
 }
 function stepPing(dt) {
@@ -343,7 +420,8 @@ function stepPing(dt) {
   if (!ping.back && ping.t > Math.min(6, ping.depth * 2 / 1500 + .5)) {
     ping.back = true; blip(1080, .8, .09); reveal(ping.x, ping.z, ping.range); let near = 0;
     for (const f of site.finds) if (!f.heard && Math.hypot(f.x - ping.x, f.z - ping.z) < (mode === 'sub' ? 9000 : 1500)) { f.heard = true; near++; }
-    toast(near ? 'New contact. Follow the arrow, then launch the drone.' : 'Echo back. Chart updated.');
+    let tn = 0; for (const t of targets) if (!t.heard && !t.dead && Math.hypot(t.x - ping.x, t.z - ping.z) < ping.range) { t.heard = true; tn++; }
+    toast(tn ? 'Targets on the chart, red rings. Point the nose and fire.' : near ? 'New contact. Follow the arrow, then launch the drone.' : 'Echo back. Chart updated.');
   }
   if (ping.t > 20) { ping = null; U.uPaint.value = 0; }
 }
@@ -351,7 +429,7 @@ function stepPing(dt) {
 // ---------- The listener ----------
 function stepWhale(dt) {
   if (!whale) { whaleWait -= dt * (noise > .6 ? 2 : pingHeat > 2.5 ? 3 : 0); if (whaleWait < 0) { const a = Math.random() * 6.28; whale = { a, d: 620, t: 0, click: 2 }; whaleM.visible = true; toast('Something down there just pinged back.'); clicks(); } return; }
-  whale.t += dt; const c = me(), gone = whale.t > 75, tgt = gone ? 700 : mode === 'sub' ? 62 : 17; whale.d += clamp(tgt - whale.d, -9 * dt, 9 * dt); whale.a += dt * 4 / Math.max(whale.d, 40);
+  whale.t += dt; const c = mode === 'torp' ? S : me(), gone = whale.t > 75, tgt = gone ? 700 : mode === 'drone' ? 17 : 62; whale.d += clamp(tgt - whale.d, -9 * dt, 9 * dt); whale.a += dt * 4 / Math.max(whale.d, 40);
   const x = c.x + Math.cos(whale.a) * whale.d, z = c.z + Math.sin(whale.a) * whale.d, y = Math.max(ground(x, z) + 6, Math.min(-6, c.y + 5 + Math.sin(whale.t * .3) * 4)), px = whaleM.position.x, pz = whaleM.position.z;
   whaleM.position.set(x, y, z); const dx = x - px, dz = z - pz; if (dx * dx + dz * dz > 1e-6) { const want = Math.atan2(-dz, dx); let q = want - whaleM.rotation.y; q = Math.atan2(Math.sin(q), Math.cos(q)); whaleM.rotation.y += q * Math.min(1, dt * 2); } whaleM.rotation.z = Math.sin(whale.t * 1.4) * .05;
   if ((whale.click -= dt) < 0) { whale.click = 5 + Math.random() * 4; if (whale.d < 400) clicks(); }
@@ -369,7 +447,7 @@ const thud = () => blip(70, .7, .6, 'triangle', 30), creak = () => blip(150 + Ma
 
 // ---------- Controls ----------
 const slid = { 1: 0, 2: 0 };
-function setSlider(n, v) { slid[n] = v; const t = $('s' + n).children[1], h = t.clientHeight - 36, k = t.children[1], mid = t.children[0]; k.style.top = (1 - v) / 2 * h + 'px'; mid.style.top = h / 2 + 15 + 'px'; if (mode === 'sub') n === 1 ? input.thr = v : input.ball = v; else n === 1 ? input.tilt = v : input.lift = v; }
+function setSlider(n, v) { slid[n] = v; const t = $('s' + n).children[1], h = t.clientHeight - 36, k = t.children[1], mid = t.children[0]; k.style.top = (1 - v) / 2 * h + 'px'; mid.style.top = h / 2 + 15 + 'px'; if (mode !== 'drone') n === 1 ? input.thr = v : input.ball = v; else n === 1 ? input.tilt = v : input.lift = v; }
 for (const n of [1, 2]) { const t = $('s' + n).children[1]; const mv = (e) => { const r = t.getBoundingClientRect(); let v = clamp(1 - (e.clientY - r.top - 18) / (r.height - 36) * 2, -1, 1); if (Math.abs(v) < .09) v = 0; setSlider(n, v); }; t.onpointerdown = (e) => { t.setPointerCapture(e.pointerId); audio(); mv(e); }; t.onpointermove = (e) => t.hasPointerCapture(e.pointerId) && mv(e); }
 const stick = $('stick'), nub = $('nub'); const setStick = (x, y) => { input.x = x; input.y = y; nub.style.transform = `translate(${x * 42}px,${-y * 42}px)`; };
 const smv = (e) => { const r = stick.getBoundingClientRect(); let x = (e.clientX - r.left - r.width / 2) / (r.width * .36), y = -(e.clientY - r.top - r.height / 2) / (r.height * .36); const q = Math.hypot(x, y); if (q > 1) { x /= q; y /= q; } if (Math.abs(x) < .12) x = 0; if (Math.abs(y) < .12) y = 0; setStick(x, y); };
@@ -378,32 +456,34 @@ const ptr = new Map(); let pinch = 0;
 cv.onpointerdown = (e) => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); pinch = 0; audio(); }; cv.onpointerup = cv.onpointercancel = (e) => { ptr.delete(e.pointerId); pinch = 0; };
 cv.onpointermove = (e) => { const p = ptr.get(e.pointerId); if (!p) return; const o = orb(), dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY; if (ptr.size === 1) { o.yaw += dx * .35; o.el = clamp(o.el + dy * .28, -55, 80); } else { const [a, b] = [...ptr.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoom(pinch / q); pinch = q; } };
 const zoom = (k) => { const o = orb(); o.dist = mode === 'sub' ? clamp(o.dist * k, 32, 330) : clamp(o.dist * k, 3.5, 60); }; cv.addEventListener('wheel', (e) => { e.preventDefault(); zoom(Math.exp(e.deltaY * .001)); }, { passive: false });
-const held = {}; addEventListener('keydown', (e) => { if (e.repeat || e.ctrlKey || e.metaKey) return; held[e.code] = 1; if (e.code === 'KeyP') doPing(); if (e.code === 'KeyL') $('kDrone').click(); if (e.code === 'KeyT') $('kTime').click(); keysToInput(); }); addEventListener('keyup', (e) => { held[e.code] = 0; keysToInput(); });
+const held = {}; addEventListener('keydown', (e) => { if (e.repeat || e.ctrlKey || e.metaKey) return; held[e.code] = 1; if (e.code === 'KeyP') doPing(); if (e.code === 'KeyF' || e.code === 'Space') { e.preventDefault(); fire(); } if (e.code === 'KeyL') $('kDrone').click(); if (e.code === 'KeyT') $('kTime').click(); keysToInput(); }); addEventListener('keyup', (e) => { held[e.code] = 0; keysToInput(); });
 function keysToInput() { const x = (held.KeyD || held.ArrowRight ? 1 : 0) - (held.KeyA || held.ArrowLeft ? 1 : 0), y = (held.KeyW || held.ArrowUp ? 1 : 0) - (held.KeyS || held.ArrowDown ? 1 : 0); if (x || y || input.k) setStick(x, y); input.k = x || y; }
-function labels() { const s = mode === 'sub'; $('s1').children[0].textContent = s ? 'Speed' : 'Look'; $('s2').children[0].textContent = s ? 'Ballast' : 'Up/down'; stick.querySelector('.t').textContent = s ? 'Dive' : 'Go'; stick.querySelector('.b').textContent = s ? 'Rise' : 'Back'; $('kDrone').textContent = s ? wantLaunch ? 'Slowing down' : 'Launch drone' : 'Recall drone'; $('kView').textContent = nose ? 'Outside view' : 'Nose view'; $('lKeel').textContent = 'feet to bottom'; }
-const WARPS = () => mode === 'sub' ? [1, 5, 20] : [1, 10, 60]; function setWarp(w) { warp = w; $('kTime').lastChild.textContent = 'x' + w; }
-$('kPing').onclick = () => { audio(); doPing(); }; $('kTime').onclick = () => { const w = WARPS(); setWarp(w[(w.indexOf(warp) + 1) % 3]); }; $('kView').onclick = () => { nose = !nose; labels(); };
-$('kDrone').onclick = () => { audio(); if (lost) return; if (mode === 'drone') { mode = 'sub'; D.on = false; rov.visible = false; nose = false; setSlider(1, 0); setSlider(2, S.park); setWarp(1); labels(); toast('Drone back aboard.'); clearChunks(); return; } wantLaunch = !wantLaunch; if (wantLaunch) { ballWas = input.ball; setSlider(1, 0); if (!S.down) setSlider(2, 0); if (Math.abs(S.v) > 1.5) toast('All stop. Drone goes when the boat slows down.'); } labels(); };
+function labels() { const s = mode !== 'drone'; $('s1').children[0].textContent = s ? 'Speed' : 'Look'; $('s2').children[0].textContent = s ? 'Ballast' : 'Up/down'; stick.querySelector('.t').textContent = s ? 'Dive' : 'Go'; stick.querySelector('.b').textContent = s ? 'Rise' : 'Back'; $('kDrone').textContent = s ? wantLaunch ? 'Slowing down' : 'Launch drone' : 'Recall drone'; $('kView').textContent = nose ? 'Outside view' : 'Nose view'; $('lKeel').textContent = 'feet to bottom'; }
+const WARPS = () => mode === 'torp' ? [1, 1, 1] : mode === 'sub' ? [1, 5, 20] : [1, 10, 60]; function setWarp(w) { warp = w; $('kTime').lastChild.textContent = 'x' + w; }
+$('kPing').onclick = () => { audio(); doPing(); }; $('kTime').onclick = () => { const w = WARPS(); setWarp(w[(w.indexOf(warp) + 1) % 3]); }; $('kView').onclick = () => { if (mode === 'torp') return; nose = !nose; labels(); };
+$('kDrone').onclick = () => { audio(); if (lost) return; if (mode === 'torp') { toast('Torpedo in the water. Drone after.'); return; } if (mode === 'drone') { mode = 'sub'; D.on = false; rov.visible = false; nose = false; setSlider(1, 0); setSlider(2, S.park); setWarp(1); labels(); toast('Drone back aboard.'); clearChunks(); return; } wantLaunch = !wantLaunch; if (wantLaunch) { ballWas = input.ball; setSlider(1, 0); if (!S.down) setSlider(2, 0); if (Math.abs(S.v) > 1.5) toast('All stop. Drone goes when the boat slows down.'); } labels(); };
 function launch() { wantLaunch = false; S.park = S.down ? Math.min(0, ballWas) : 0; const [fx, fz] = fwd(S.hd); Object.assign(D, { on: true, x: S.x + fx * 30 - fz * 34, z: S.z + fz * 30 + fx * 34, y: S.y - 6, hd: S.hd, v: 0, vy: 0 }); D.y = Math.max(D.y, ground(D.x, D.z) + 2); mode = 'drone'; rov.visible = true; nose = false; setSlider(1, 0); setSlider(2, 0); setWarp(1); if (scaleOn) $('scaleB').click(); labels(); toast('Drone away. Pull Up/down to the bottom to dive, and use Time to speed up the trip.', 7); }
 let toastT = 0; function toast(s, sec = 5) { $('toast').textContent = s; $('toast').classList.add('on'); toastT = sec; }
 $('menuBtn').onclick = () => { $('menu').hidden = false; $('menuX').focus({ preventScroll: true }); }; $('menuX').onclick = () => $('menu').hidden = true; $('again').onclick = () => { resetSub(); clearChunks(); };
 $('sndB').onclick = () => { sound = !sound; store.set('sound', sound); $('sndB').textContent = 'Sound: ' + (sound ? 'on' : 'off'); if (master) master.gain.value = sound ? .5 : 0; audio(); }; $('sndB').textContent = 'Sound: ' + (sound ? 'on' : 'off');
-$('scaleB').onclick = () => { scaleOn = !scaleOn; $('scaleB').textContent = 'Scale check: ' + (scaleOn ? 'on' : 'off'); scaleSet.visible = scaleOn; $('tags').innerHTML = scaleOn ? SCALE.map((s) => `<b>${s[1]}</b>`).join('') : ''; if (scaleOn) { nose = false; if (mode === 'drone') $('kDrone').click(); orbit.yaw = 82; orbit.el = 8; orbit.dist = 88; $('menu').hidden = true; labels(); } };
+$('scaleB').onclick = () => { if (mode === 'torp') return; scaleOn = !scaleOn; $('scaleB').textContent = 'Scale check: ' + (scaleOn ? 'on' : 'off'); scaleSet.visible = scaleOn; $('tags').innerHTML = scaleOn ? SCALE.map((s) => `<b>${s[1]}</b>`).join('') : ''; if (scaleOn) { nose = false; if (mode === 'drone') $('kDrone').click(); orbit.yaw = 82; orbit.el = 8; orbit.dist = 88; $('menu').hidden = true; labels(); } };
 $('chartBtn').onclick = () => { $('chart').hidden = false; drawBig(); }; $('chartX').onclick = () => $('chart').hidden = true;
-function drawLog() { $('log').innerHTML = ''; for (const s of Object.values(SITES)) for (const f of s.finds) { const d = document.createElement('div'), b = document.createElement('b'); b.textContent = found[f.id] ? f.name : 'Not found yet'; d.append(b, found[f.id] ? f.note : s.name); $('log').append(d); } const d = document.createElement('div'), b = document.createElement('b'); b.textContent = found.whale ? 'Sperm whale' : 'Not found yet'; d.append(b, found.whale ? found.whale.note : 'Something that listens'); $('log').append(d); }
+function drawLog() { $('log').innerHTML = ''; for (const s of Object.values(SITES)) for (const f of s.finds) { const d = document.createElement('div'), b = document.createElement('b'); b.textContent = found[f.id] ? f.name : 'Not found yet'; d.append(b, found[f.id] ? f.note : s.name); $('log').append(d); } const d = document.createElement('div'), b = document.createElement('b'); b.textContent = found.whale ? 'Sperm whale' : 'Not found yet'; d.append(b, found.whale ? found.whale.note : 'Something that listens'); $('log').append(d); const k = document.createElement('div'), kb = document.createElement('b'); kb.textContent = 'Targets sunk: ' + sunk; k.append(kb, 'Practice hulks and moored floats'); $('log').append(k); }
 for (const [id, s] of Object.entries(SITES)) { s.id = id; const b = document.createElement('button'); b.innerHTML = `${s.name}<small>${s.blurb}</small>`; b.onclick = () => { $('menu').hidden = true; open(id); }; s.btn = b; $('sites').append(b); }
 
 // ---------- Chart drawing ----------
+function mark(c, x, y, k) { c.fillStyle = '#fff'; c.beginPath(); c.arc(x, y, k * 1.35, 0, 7); c.fill(); c.fillStyle = '#b5261b'; c.beginPath(); c.arc(x, y, k, 0, 7); c.fill(); c.fillStyle = '#fff'; c.beginPath(); c.arc(x, y, k * .42, 0, 7); c.fill(); }
 function craft(c, x, y, hd, k) { c.save(); c.translate(x, y); c.rotate(hd * D2R); c.fillStyle = '#e2643b'; c.strokeStyle = '#fff'; c.lineWidth = k * .25; c.beginPath(); c.moveTo(0, -k); c.lineTo(k * .6, k * .8); c.lineTo(-k * .6, k * .8); c.closePath(); c.stroke(); c.fill(); c.restore(); }
 const mini = $('mini').getContext('2d'), big = $('big').getContext('2d'); mini.imageSmoothingEnabled = big.imageSmoothingEnabled = false;
-function drawMini() { const p = me(), span = mode === 'sub' ? 7000 : 3000, n = G.n, u = (p.x + G.half) / G.cell, v = (p.z + G.half) / G.cell, q = span / G.cell; mini.fillStyle = '#e9ece4'; mini.fillRect(0, 0, 112, 112); mini.drawImage(chart, u - q / 2, v - q / 2, q, q, 0, 0, 112, 112); for (const f of site.finds) if (f.heard) { const x = 56 + (f.x - p.x) / span * 112, y = 56 + (f.z - p.z) / span * 112; mini.fillStyle = f.found ? '#1f78c8' : '#e2643b'; mini.fillRect(clamp(x, 4, 108) - 3, clamp(y, 4, 108) - 3, 6, 6); } craft(mini, 56, 56, p.hd, 8); }
-function drawBig() { big.imageSmoothingEnabled = false; const span = 16000, p = me(), ox = clamp(p.x - span / 2, -G.half, G.half - span), oz = clamp(p.z - span / 2, -G.half, G.half - span), k = 900 / span; big.drawImage(chart, (ox + G.half) / G.cell, (oz + G.half) / G.cell, span / G.cell, span / G.cell, 0, 0, 900, 900); const X = (x) => (x - ox) * k, Z = (z) => (z - oz) * k; big.font = '600 24px "sans-serif-condensed","Arial Narrow",sans-serif'; const used = []; for (const f of site.finds) if (f.heard) { const x = clamp(X(f.x), 14, 886), y = clamp(Z(f.z), 20, 870); big.fillStyle = f.found ? '#1f78c8' : '#e2643b'; big.fillRect(x - 6, y - 6, 12, 12); const t = f.found ? f.name : 'Contact', w = big.measureText(t).width, right = x > 600; let ty = y; while (used.some((q) => Math.abs(q - ty) < 26)) ty += 26; used.push(ty); big.fillStyle = '#fff'; big.fillRect(right ? x - w - 18 : x + 10, ty - 14, w + 8, 27); big.fillStyle = '#173b5c'; big.fillText(t, right ? x - w - 14 : x + 14, ty + 8); } if (mode === 'drone') craft(big, X(D.x), Z(D.z), D.hd, 14); craft(big, X(S.x), Z(S.z), S.hd, 20); $('chartTxt').textContent = `${site.name}. This sheet is ${Math.round(span / 1609.3)} miles across. Blue lines are every ${Math.round(site.contour * FT)} feet of depth.`; }
+function drawMini() { const p = me(), span = mode === 'sub' ? 7000 : 3000, n = G.n, u = (p.x + G.half) / G.cell, v = (p.z + G.half) / G.cell, q = span / G.cell; mini.fillStyle = '#e9ece4'; mini.fillRect(0, 0, 112, 112); mini.drawImage(chart, u - q / 2, v - q / 2, q, q, 0, 0, 112, 112); for (const f of site.finds) if (f.heard) { const x = 56 + (f.x - p.x) / span * 112, y = 56 + (f.z - p.z) / span * 112; mini.fillStyle = f.found ? '#1f78c8' : '#e2643b'; mini.fillRect(clamp(x, 4, 108) - 3, clamp(y, 4, 108) - 3, 6, 6); } for (const t of targets) if (t.heard && !t.dead) { const x = 56 + (t.x - p.x) / span * 112, y = 56 + (t.z - p.z) / span * 112; if (x > 3 && x < 109 && y > 3 && y < 109) mark(mini, x, y, 4); } craft(mini, 56, 56, p.hd, 8); }
+function drawBig() { big.imageSmoothingEnabled = false; const span = 16000, p = me(), ox = clamp(p.x - span / 2, -G.half, G.half - span), oz = clamp(p.z - span / 2, -G.half, G.half - span), k = 900 / span; big.drawImage(chart, (ox + G.half) / G.cell, (oz + G.half) / G.cell, span / G.cell, span / G.cell, 0, 0, 900, 900); const X = (x) => (x - ox) * k, Z = (z) => (z - oz) * k; big.font = '600 24px "sans-serif-condensed","Arial Narrow",sans-serif'; const used = []; for (const f of site.finds) if (f.heard) { const x = clamp(X(f.x), 14, 886), y = clamp(Z(f.z), 20, 870); big.fillStyle = f.found ? '#1f78c8' : '#e2643b'; big.fillRect(x - 6, y - 6, 12, 12); const t = f.found ? f.name : 'Contact', w = big.measureText(t).width, right = x > 600; let ty = y; while (used.some((q) => Math.abs(q - ty) < 26)) ty += 26; used.push(ty); big.fillStyle = '#fff'; big.fillRect(right ? x - w - 18 : x + 10, ty - 14, w + 8, 27); big.fillStyle = '#173b5c'; big.fillText(t, right ? x - w - 14 : x + 14, ty + 8); } for (const t of targets) if (t.heard && !t.dead) mark(big, X(t.x), Z(t.z), 8); if (mode === 'drone') craft(big, X(D.x), Z(D.z), D.hd, 14); craft(big, X(S.x), Z(S.z), S.hd, 20); $('chartTxt').textContent = `${site.name}. This sheet is ${Math.round(span / 1609.3)} miles across. Blue lines are every ${Math.round(site.contour * FT)} feet of depth.`; }
 
 // ---------- Camera and frame ----------
 const look = new T.Vector3(), lookS = new T.Vector3(); let camInit = false;
 function camera(dt) {
   const p = me(), o = orb();
-  if (nose) { const [fx, fz] = fwd(p.hd), s = mode === 'sub', off = s ? 86.5 : 1.6, pt = (s ? S.pitch : input.tilt * 45) * D2R; cam.position.set(p.x + fx * off, p.y + (s ? 2 + 86 * Math.sin(pt) : .2), p.z + fz * off); look.set(fx * Math.cos(pt), Math.sin(pt), fz * Math.cos(pt)).add(cam.position); cam.lookAt(look); return; }
+  if (mode === 'torp' && TP.boom > 0) { const k = 1 - Math.exp(-(TP.boomT * 3.2)), dd = lerp(14, TP.big ? 92 : 74, k), a = TP.ca + TP.boomT * .05, lift = TP.y > -45 ? .16 : .42; cam.position.set(TP.x + Math.sin(a) * dd * Math.cos(lift), TP.y + dd * Math.sin(lift), TP.z - Math.cos(a) * dd * Math.cos(lift)); const g = ground(cam.position.x, cam.position.z) + 5; if (cam.position.y < g) cam.position.y = g; if (TP.y > -26) cam.position.y = Math.max(cam.position.y, wave(cam.position.x, cam.position.z) + 9); else if (cam.position.y > -3.2) cam.position.y = -3.2; look.set(TP.x, TP.y + (TP.y > -26 ? 9 : 4), TP.z); cam.lookAt(look); return; }
+  if (nose && mode !== 'torp') { const [fx, fz] = fwd(p.hd), s = mode === 'sub', off = s ? 86.5 : 1.6, pt = (s ? S.pitch : input.tilt * 45) * D2R; cam.position.set(p.x + fx * off, p.y + (s ? 2 + 86 * Math.sin(pt) : .2), p.z + fz * off); look.set(fx * Math.cos(pt), Math.sin(pt), fz * Math.cos(pt)).add(cam.position); cam.lookAt(look); return; }
   const a = (p.hd + o.yaw) * D2R, e = (o.el + (mode === 'drone' ? -input.tilt * 30 : 0)) * D2R, port = clamp(cam.aspect, .55, 1), dist = o.dist;
   lookS.set(p.x, p.y + (mode === 'sub' ? 1 : .2), p.z); if (scaleOn) { const [fx, fz] = fwd(S.hd); lookS.x += fx * 36 - fz * 10; lookS.z += fz * 36 + fx * 10; } cam.position.set(lookS.x + Math.sin(a) * Math.cos(e) * dist, lookS.y + Math.sin(e) * dist, lookS.z - Math.cos(a) * Math.cos(e) * dist);
   const g = floorAt(cam.position.x, cam.position.z, 0) + (mode === 'sub' ? 5 : 1.1); if (cam.position.y < g) cam.position.y = g; 
@@ -414,13 +494,14 @@ const COL = { t: [new T.Color('#d9f5f8'), new T.Color('#9dc3e3')], m: [new T.Col
 function water() { const t = clamp(-cam.position.y / 1500, 0, 1), q = Math.sqrt(t); const raw = (u, [a, b]) => { u.value.copy(a).convertLinearToSRGB().lerp(b.clone().convertLinearToSRGB(), q); }; raw(U.uTop, COL.t); raw(U.uMid, COL.m); raw(U.uBot, COL.b); sun.intensity = lerp(2.5, 1.7, q); hemi.intensity = lerp(1.7, 1.55, q); U.uFog.value.set(lerp(130, 70, q), lerp(470, 330, q)); RAD = lerp(480, 340, q); const air = cam.position.y > wave(cam.position.x, cam.position.z); U.uAir.value = air ? 1 : 0; snowM.visible = !air;
   if (air) { U.uTop.value.setRGB(.47, .74, .94, T.LinearSRGBColorSpace); U.uMid.value.setRGB(.89, .96, .98, T.LinearSRGBColorSpace); U.uBot.value.setRGB(.55, .79, .88, T.LinearSRGBColorSpace); U.uFog.value.set(190, 535); } U.uLine.value = mode === 'sub' ? 10 : 2.5; }
 const fishN = 70, fm = new T.Object3D(); let school = { x: 0, y: 0, z: 0, a: 0 };
-function stepFish(t, dt) { const p = me(), s = mode === 'sub' ? 55 : 15; const dx = school.x - p.x, dy = school.y - p.y, dz = school.z - p.z; if (Math.hypot(dx, dy, dz) > s * 2.4) { const a = (p.hd + (Math.random() - .5) * 80) * D2R; school = { x: p.x + Math.sin(a) * s, z: p.z - Math.cos(a) * s, y: 0, a: Math.random() * 6 }; school.y = Math.min(-9, Math.max(p.y + 4, ground(school.x, school.z) + 4)); } fishM.visible = -p.y < 1200; if (!fishM.visible) return; school.a += dt * .25; for (let i = 0; i < fishN; i++) { const h = M.hash(i, 1, 1), k = M.hash(i, 2, 2), a = school.a + h * .9 + (i % 5) * .06, r = 7 + k * 4; fm.position.set(school.x + Math.cos(a) * r, school.y + Math.sin(t * .7 + i) * .5 + (h - .5) * 5, school.z + Math.sin(a) * r); fm.rotation.set(0, -a - Math.PI / 2 + Math.sin(t * 9 + i) * .15, 0); fm.scale.setScalar(1 + k * 1.3); fm.updateMatrix(); fishM.setMatrixAt(i, fm.matrix); } fishM.instanceMatrix.needsUpdate = true; }
+function stepFish(t, dt) { const p = me(), s = mode === 'sub' ? 55 : 15; const dx = school.x - p.x, dy = school.y - p.y, dz = school.z - p.z; if (Math.hypot(dx, dy, dz) > s * 2.4) { const a = (p.hd + (Math.random() - .5) * 80) * D2R; school = { x: p.x + Math.sin(a) * s, z: p.z - Math.cos(a) * s, y: 0, a: Math.random() * 6 }; school.y = Math.min(-9, Math.max(p.y + 4, ground(school.x, school.z) + 4)); } fishM.visible = -p.y < 1200 && mode !== 'torp'; if (!fishM.visible) return; school.a += dt * .25; for (let i = 0; i < fishN; i++) { const h = M.hash(i, 1, 1), k = M.hash(i, 2, 2), a = school.a + h * .9 + (i % 5) * .06, r = 7 + k * 4; fm.position.set(school.x + Math.cos(a) * r, school.y + Math.sin(t * .7 + i) * .5 + (h - .5) * 5, school.z + Math.sin(a) * r); fm.rotation.set(0, -a - Math.PI / 2 + Math.sin(t * 9 + i) * .15, 0); fm.scale.setScalar(1 + k * 1.3); fm.updateMatrix(); fishM.setMatrixAt(i, fm.matrix); } fishM.instanceMatrix.needsUpdate = true; }
 // drifting specks give a sense of speed
 const SN = 420, snow = new Float32Array(SN * 3); for (let i = 0; i < SN * 3; i++) snow[i] = Math.random(); const snowG = new T.BufferGeometry(); snowG.setAttribute('position', new T.BufferAttribute(snow, 3)); const snowU = { uC: { value: new T.Vector3() }, uB: { value: 60 }, uP: { value: 3 }, uK: { value: new T.Vector3() } };
 const snowM = new T.Points(snowG, new T.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: snowU, vertexShader: 'uniform vec3 uC,uK;uniform float uB,uP;varying float a;void main(){vec3 p=(fract(position-uK)-.5)*uB;float d=length(p);a=smoothstep(.5,.3,d/uB);vec4 v=viewMatrix*vec4(uC+p,1.);gl_Position=projectionMatrix*v;gl_PointSize=clamp(uP*uB*.35/-v.z,1.,5.);}', fragmentShader: 'varying float a;void main(){gl_FragColor=vec4(1.,1.,1.,a*.75);}' })); snowM.frustumCulled = false; scene.add(snowM);
 
 function hud(gap) {
-  const p = me(), dp = -p.y; $('dDepth').textContent = Math.max(0, Math.round(dp * FT)).toLocaleString('en-US'); $('dDepth').parentNode.classList.toggle('warn', mode === 'sub' && dp > 244); $('dKeel').textContent = Math.max(0, Math.round(gap * FT)).toLocaleString('en-US'); $('dKeel').parentNode.classList.toggle('warn', mode === 'sub' && gap < 25); $('dSpd').textContent = (Math.hypot(p.v, mode === 'sub' ? 0 : p.vy) * KN).toFixed(1); $('dHd').textContent = String(Math.round(p.hd) % 360).padStart(3, '0');
+  const p = me(), dp = -p.y; $('dDepth').textContent = Math.max(0, Math.round(dp * FT)).toLocaleString('en-US'); $('dDepth').parentNode.classList.toggle('warn', mode === 'sub' && dp > 244); $('dKeel').textContent = Math.max(0, Math.round(gap * FT)).toLocaleString('en-US'); $('dKeel').parentNode.classList.toggle('warn', mode === 'sub' && gap < 25); $('dSpd').textContent = (Math.hypot(p.v, mode === 'drone' ? p.vy : 0) * KN).toFixed(1); $('dHd').textContent = String(Math.round(p.hd) % 360).padStart(3, '0');
+  { let bt = null, bd = 1e9; for (const t of targets) if (t.heard && !t.dead) { const d = Math.hypot(t.x - p.x, t.y - p.y, t.z - p.z); if (d < bd) { bd = d; bt = t; } } $('target').hidden = !bt; if (bt) { const br = Math.atan2(bt.x - p.x, -(bt.z - p.z)) / D2R, up = Math.round((bt.y - p.y) * FT / 10) * 10; $('tArrow').style.transform = `rotate(${br - p.hd}deg)`; $('targetTxt').textContent = `Target ${bd < 900 ? (Math.round(bd * FT / 10) * 10).toLocaleString('en-US') + ' ft' : (bd / 1609.3).toFixed(1) + ' miles'}, ${Math.abs(up) < 40 ? 'level' : up > 0 ? 'above you' : 'below you'}`; } }
   $('hullBar').style.width = clamp(S.hull, 0, 100) + '%'; $('noiseBar').style.width = clamp(noise, 0, 1) * 100 + '%';
   let best = null, bd = 1e9; for (const f of site.finds) if (f.heard && !f.found) { const d = Math.hypot(f.x - p.x, f.z - p.z); if (d < bd) { bd = d; best = f; } }
   $('contact').hidden = !best; if (best) { const br = Math.atan2(best.x - p.x, -(best.z - p.z)) / D2R, ft = bd * FT; $('arrow').style.transform = `rotate(${br - p.hd}deg)`; $('contactTxt').textContent = bd < 90 && p.y - best.y > 60 ? `Contact ${Math.round((p.y - best.y) * FT).toLocaleString('en-US')} ft below` : ft < 3000 ? `Contact ${(Math.round(ft / 10) * 10).toLocaleString('en-US')} ft away` : `Contact ${(bd / 1609.3).toFixed(1)} miles away`; }
@@ -429,21 +510,22 @@ const calmM = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let last = 0, hudT = 0, slow = 0, gapNow = 0, deepWarn = false, swath = 0;
 function update(dt) {
   clock += dt; U.uClock.value = clock; const sim = dt * warp, steps = Math.max(1, Math.ceil(sim / (S.y > -60 || S.down || gapNow < 40 ? .05 : .2))), h = sim / steps;
-  if (!lost) for (let i = 0; i < steps; i++) { const a = stepSub(h, mode === 'sub'); gapNow = mode === 'drone' ? stepDrone(h) : a; }
-  if (wantLaunch && Math.abs(S.v) < 1.6) launch();
+  if (!lost) for (let i = 0; i < steps; i++) { const a = stepSub(h, mode === 'torp' ? 'auto' : mode === 'sub'); gapNow = mode === 'drone' ? stepDrone(h) : mode === 'torp' ? TP.y - ground(TP.x, TP.z) : a; }
+  stepTorp(dt); stepTargets(dt);
+  if (wantLaunch && mode === 'sub' && Math.abs(S.v) < 1.6) launch();
   if (warp > 1) { if (mode === 'drone' && gapNow < 85 && D.vy < 0) { setWarp(1); toast('Bottom coming up. Time back to normal.'); } if (mode === 'sub') { const [fx, fz] = fwd(S.hd); if (S.y > -48 && S.vy > .4) { setWarp(1); toast('Surface coming up. Time back to normal.'); } let m = gapNow; for (const q of [150, 300, 500]) m = Math.min(m, S.y - 7 - ground(S.x + fx * q, S.z + fz * q)); if (m < 22 && S.v > 1 || -S.y > 250) { setWarp(1); toast(-S.y > 250 ? 'Below test depth. Time back to normal.' : 'Seafloor rising ahead. Time back to normal.'); } } }
   if (-S.y > 244 && !deepWarn) { deepWarn = true; toast('Below test depth. The hull starts to give not far under this.'); } if (-S.y < 230) deepWarn = false;
-  pingHeat = Math.max(0, pingHeat - dt / 25); const nt = mode === 'sub' ? .06 + .9 * (S.v / 10.3) ** 2 : .08 + Math.abs(D.v) * .06; noise += (nt - noise) * (1 - Math.exp(-dt / 2.5));
+  pingHeat = Math.max(0, pingHeat - dt / 25); const nt = mode !== 'drone' ? .06 + .9 * (S.v / 10.3) ** 2 : .08 + Math.abs(D.v) * .06; noise += (nt - noise) * (1 - Math.exp(-dt / 2.5));
   stepPing(dt); stepWhale(dt); stepFish(clock, dt);
-  for (const f of site.finds) if (!f.found) { const p = me(), d = Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z); if (d < f.r + (mode === 'sub' ? 0 : 6)) { f.found = f.heard = true; log(f.id, f.name, f.note); } }
+  for (const f of site.finds) if (!f.found) { const p = mode === 'torp' ? S : me(), d = Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z); if (d < f.r + (mode === 'drone' ? 6 : 0)) { f.found = f.heard = true; log(f.id, f.name, f.note); } }
   swath += dt; if (swath > 1.2) { swath = 0; reveal(me().x, me().z, 260); }
   boat.position.set(S.x, S.y, S.z); boat.rotation.set(-S.roll * D2R * -1, (90 - S.hd) * D2R, S.pitch * D2R, 'YZX'); prop.rotation.x += S.v * dt * 1.1;
   if (D.on) { rov.position.set(D.x, D.y, D.z); rov.rotation.set(0, (90 - D.hd) * D2R, -D.v * .06, 'YZX'); }
-  stepBits(dt * Math.min(warp, 4)); stepGauge(dt); camera(dt); if (shake > .003 && !calmM) { const k = shake * shake * (mode === 'sub' ? 5 : .4); cam.position.x += Math.sin(clock * 61) * k; cam.position.y += Math.sin(clock * 53 + 1) * k; cam.rotation.z += Math.sin(clock * 47) * shake * shake * .03; } shake *= Math.exp(-dt * 1.7); water(); const p = me(); lamp.intensity = mode === 'drone' ? 9 : 0; if (mode === 'drone') { const [fx, fz] = fwd(D.hd); lamp.position.set(D.x + fx * 3.5, D.y + 1.4, D.z + fz * 3.5); }
+  stepBits(dt * Math.min(warp, 4)); stepGauge(dt); camera(dt); if (shake > .003 && !calmM) { const k = shake * shake * (mode === 'sub' ? 5 : mode === 'drone' ? .4 : 1.3); cam.position.x += Math.sin(clock * 61) * k; cam.position.y += Math.sin(clock * 53 + 1) * k; cam.rotation.z += Math.sin(clock * 47) * shake * shake * .03; } shake *= Math.exp(-dt * 1.7); water(); const p = me(); lamp.distance = flash > .01 ? 260 : 60; lamp.intensity = flash > .01 ? flash * 5200 : mode === 'drone' ? 9 : 0; if (flash > .01) { lamp.position.copy(flashAt); flash *= Math.exp(-dt * 5); } else if (mode === 'drone') { const [fx, fz] = fwd(D.hd); lamp.position.set(D.x + fx * 3.5, D.y + 1.4, D.z + fz * 3.5); }
   dome.position.copy(cam.position); top.visible = cam.position.y > -470; top.position.set(Math.round(cam.position.x / 10) * 10, 0, Math.round(cam.position.z / 10) * 10);
   const b = mode === 'sub' && !nose ? 220 : 26; snowU.uB.value = b; snowU.uP.value = (mode === 'sub' && !nose ? 2.2 : 1.6) * ratio; snowU.uC.value.copy(mode === 'sub' && !nose ? boat.position : cam.position); const sc = snowU.uC.value; snowU.uK.value.set((sc.x / b) % 1, (sc.y / b + clock * .3 / b) % 1, (sc.z / b) % 1);
   if (scaleOn) { cam.updateMatrixWorld(); [...$('tags').children].forEach((t, i) => { ray.set(SCALE[i][2], SCALE[i][3] + (i ? 4 : 2), SCALE[i][4]); boat.updateMatrixWorld(); boat.localToWorld(ray).project(cam); t.style.left = (ray.x + 1) * 50 + '%'; t.style.top = (1 - ray.y) * 50 + '%'; t.style.visibility = ray.z < 1 ? 'visible' : 'hidden'; }); }
-  if (humG) { humG.gain.value = mode === 'sub' ? .03 + noise * .13 : .02; hum.frequency.value = 34 + Math.abs(S.v) * 4 + (mode === 'drone' ? 60 + Math.abs(D.v) * 20 : 0); }
+  if (humG) { humG.gain.value = mode !== 'drone' ? .03 + noise * .13 : .02; hum.frequency.value = 34 + Math.abs(S.v) * 4 + (mode === 'drone' ? 60 + Math.abs(D.v) * 20 : 0); }
   if (toastT > 0 && (toastT -= dt) <= 0) $('toast').classList.remove('on');
   if ((hudT -= dt) < 0) { hudT = .1; hud(gapNow); drawMini(); if (!$('chart').hidden) drawBig(); }
 }
@@ -455,14 +537,15 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 async function open(id) {
   ready = false; $('load').hidden = false; $('loadTxt').textContent = 'Surveying ' + SITES[id].name; await tick(); await tick();
   try { const g = await loadGrid(id); G = g; } catch (e) { $('loadTxt').textContent = 'The seafloor file did not load. Reload the page to try again.'; return; }
-  site = SITES[id]; store.set('site', id); for (const s of Object.values(SITES)) s.btn.setAttribute('aria-current', s === site); clearChunks(); $('loadTxt').textContent = 'Laying down the seafloor'; await tick(); placeFinds(); initChart(); resetSub(); ping = null; U.uPaint.value = 0; if (whaleM) whaleM.visible = false; reveal(S.x, S.z, 900); update(0);
+  site = SITES[id]; store.set('site', id); for (const s of Object.values(SITES)) s.btn.setAttribute('aria-current', s === site); clearChunks(); $('loadTxt').textContent = 'Laying down the seafloor'; await tick(); craters = store.get('craters-' + id, []); placeFinds(); initChart(); resetSub(); newTargets(); ping = null; U.uPaint.value = 0; if (whaleM) whaleM.visible = false; reveal(S.x, S.z, 900); update(0);
   for (let i = 0; i < 60 && stream(40); i++) await tick(); ready = true; $('load').hidden = true; toast('Push Speed up and steer with the stick. Ping to see what is below.', 8);
 }
 async function boot() {
   requestAnimationFrame(frame); await tick(); boat.add(new T.Mesh(geo(M.subHull()), matSub)); prop = new T.Mesh(geo(M.screw()), matSub); prop.position.x = -84.3; boat.add(prop); $('loadTxt').textContent = 'Waking the whales'; await tick();
   scat = M.scatter(); rov.add(new T.Mesh(geo(M.drone()), mat)); whaleGeo = getGeo('whale'); whaleM = new T.Mesh(whaleGeo, mat); whaleM.visible = false; scene.add(whaleM); fishM = new T.InstancedMesh(geo(M.fish()), mat, fishN); fishM.frustumCulled = false; scene.add(fishM);
+  torpM = new T.Group(); torpM.add(new T.Mesh(geo(M.torpedo()), mat)); torpProp = new T.Mesh(geo(M.torpProp()), mat); torpProp.position.x = -2.86; torpM.add(torpProp); torpM.visible = false; scene.add(torpM); $('kFire').onclick = fire;
   bitsM = new T.InstancedMesh(geo(M.puff()), matBit, BN); bitsM.frustumCulled = false; bitsM.renderOrder = 2; bitsM.count = 0; for (let i = 0; i < BN; i++) bitsM.setColorAt(i, bc.set(0xffffff)); scene.add(bitsM);
   for (const [k, , x, y, z] of SCALE) { const m = new T.Mesh(getGeo(k), matSub); m.position.set(x, y, z); scaleSet.add(m); } scaleSet.visible = false; boat.add(scaleSet); drawLog(); labels(); size(); await open(store.get('site', 'monterey') in SITES ? store.get('site', 'monterey') : 'monterey');
 }
-window.__sds = { S, D, input, orbit, orbitD, SITES, U, R, scene, cam, chunks, update, stream, open, ground, base, setSlider, setWarp, launch, doPing, get site() { return site; }, get mode() { return mode; }, get warp() { return warp; }, set ready(v) { ready = v; }, get ready() { return ready; }, get found() { return found; }, get whale() { return whale; }, set whaleWait(v) { whaleWait = v; }, get lost() { return lost; } };
+window.__sds = { TP, orbitT, fire, get targets() { return targets; }, get tubes() { return tubes; }, get craters() { return craters; }, S, D, input, orbit, orbitD, SITES, U, R, scene, cam, chunks, update, stream, open, ground, base, setSlider, setWarp, launch, doPing, get site() { return site; }, get mode() { return mode; }, get warp() { return warp; }, set ready(v) { ready = v; }, get ready() { return ready; }, get found() { return found; }, get whale() { return whale; }, set whaleWait(v) { whaleWait = v; }, get lost() { return lost; } };
 boot();

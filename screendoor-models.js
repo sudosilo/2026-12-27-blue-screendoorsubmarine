@@ -231,6 +231,22 @@ export function diver() { // six feet, swimming
 export function fish() {
   return voxelize((x, y, z) => { const t = (x + .25) / .5; if (t > 0 && t < 1 && hyp(y, z * 2) < .13 * Math.sin(Math.PI * Math.pow(t, .7)) + .02) return y > .03 ? 0x2f8fe0 : 0xdbe9f1; if (x < -.22 && x > -.4 && abs(z) < .03 && abs(y) < (-.18 - x) * .9 + .02) return 0x2f7fc4; return 0; }, [-.42, -.2, -.1], [.3, .2, .1], .045, .8, .04);
 }
+export const shell = () => voxelize((x, y, z) => hyp(x, y, z) < 1 ? 0xffffff : 0, [-1, -1, -1], [1, 1, 1], .13, 1, 0);
+export function torpedo() { // nineteen feet long, twenty one inches across
+  return voxelize((x, y, z) => { const q = hyp(y, z), n = 2.9 - x, r = n < .35 ? .27 * Math.sqrt(Math.max(0, 1 - sq(1 - n / .35))) : x < -2 ? .27 - (-2 - x) * .2 : .27; if (q < r) return n < .5 ? 0xe2643b : n < .62 ? 0xffffff : x < .9 && x > .55 ? 0x2f8fe0 : x < -1.95 ? 0xc79a4a : 0x5f8f86; if (x < -2.15 && x > -2.65 && q < .44 && (abs(y) < .04 || abs(z) < .04)) return 0x2f8fe0; return 0; }, [-2.95, -.5, -.5], [2.95, .5, .5], .072, .85, .04);
+}
+export const torpProp = () => voxelize((x, y, z) => { const q = hyp(y, z), a = Math.atan2(z, y) + x * 3, k = Math.PI / 2, d = abs(a - Math.round(a / k) * k); return abs(x) < .07 && q < .3 && (q < .08 || d * q < .07) ? 0xd9a84e : 0; }, [-.12, -.34, -.34], [.12, .34, .34], .05, .8);
+// practice hulk, 130 feet, built as two halves so it can break in the middle
+const hulk = (k) => voxelize((x, y, z) => {
+  if (x * k < hash(Math.floor(y * 1.2), Math.floor(z * 1.1), 6) * 2.2 - .6) return 0; const e = Math.min(1, Math.pow((20 - abs(x)) / 7, .5)), w = 6 * e, az = abs(z); if (!(e > 0)) return 0;
+  if (y > -3.6 && y < 2.2 && az < w - Math.max(0, -1.4 - y) * .7) { if (y > 1.4) return az > w - .8 ? 0xf4f1e8 : 0x8b9aa3; if (y < -.6) return 0x9c4a41; return Math.floor((x + 40) / 3.3) & 1 ? 0xd8433a : 0xf4f1e8; }
+  if (y >= 2.2 && y < 8.6 && abs(abs(x) - 7) < .5 && az < 3.4) { const q = hyp(y - 5.6, z); return q < 2.9 ? (q < .9 ? 0xd8433a : q < 1.9 ? 0xf4f1e8 : 0xd8433a) : (az > 2.6 || y < 3) && y < 5 ? 0x5a6a75 : 0; }
+  if (y >= 2.2 && y < 4.4 && abs(abs(x) - 13) < 1.6 && az < 2) return Math.floor((y - 2) / 1.2) & 1 ? 0x2f8fe0 : 0x6d8ba3;
+  if (hyp(abs(x) - 2.6, z) < .4 && y < 11 && y >= 2.2) return y > 10 ? 0xe2643b : 0x5a6a75; return 0;
+}, [-20.5, -4.2, -6.6], [20.5, 11.6, 6.6], .52, .6, .07);
+export const hulkA = () => hulk(1), hulkB = () => hulk(-1);
+export const float = () => voxelize((x, y, z) => { const q = hyp(x, y, z); if (q < 2) return abs(y) < .42 ? 0xf4f1e8 : abs(y) < .9 ? 0xd8433a : 0xf5b92e; if (y > 1.8 && y < 2.9 && hyp(x, z) < .3) return 0x2f8fe0; if (y < -1.8 && y > -2.4 && hyp(x, z) < .45) return 0x5a6a75; return 0; }, [-2.2, -2.6, -2.2], [2.2, 3.1, 2.2], .3, .85, .05);
+export const chain = () => voxelize((x, y, z) => y < 0 && y > -1 && hyp(x, z) < .16 ? 0x5a6a75 : 0, [-.3, -1.1, -.3], [.3, .1, .3], .1, .6);
 export const puff = () => voxelize((x, y, z) => hyp(x, y, z) < .95 ? 0xffffff : 0, [-1, -1, -1], [1, 1, 1], .66, .8, .05);
 // seafloor scatter
 const blob = (r, seed, cols) => voxelize((x, y, z) => { const n = hash(Math.round(x / r * 1.6), Math.round(y / r * 1.6), Math.round(z / r * 1.6) + seed * 31); return hyp(x, y * 1.35, z) < r * (.72 + n * .36) ? cols[(hash(Math.round(x / r * 2), seed, Math.round(z / r * 2)) * cols.length) | 0] : 0; }, [-r * 1.1, -r * .5, -r * 1.1], [r * 1.1, r, r * 1.1], r / 3.6, .8, .08);
