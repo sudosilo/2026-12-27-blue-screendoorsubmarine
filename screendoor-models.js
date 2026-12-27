@@ -231,6 +231,7 @@ export function diver() { // six feet, swimming
 export function fish() {
   return voxelize((x, y, z) => { const t = (x + .25) / .5; if (t > 0 && t < 1 && hyp(y, z * 2) < .13 * Math.sin(Math.PI * Math.pow(t, .7)) + .02) return y > .03 ? 0x2f8fe0 : 0xdbe9f1; if (x < -.22 && x > -.4 && abs(z) < .03 && abs(y) < (-.18 - x) * .9 + .02) return 0x2f7fc4; return 0; }, [-.42, -.2, -.1], [.3, .2, .1], .045, .8, .04);
 }
+export const puff = () => voxelize((x, y, z) => hyp(x, y, z) < .95 ? 0xffffff : 0, [-1, -1, -1], [1, 1, 1], .66, .8, .05);
 // seafloor scatter
 const blob = (r, seed, cols) => voxelize((x, y, z) => { const n = hash(Math.round(x / r * 1.6), Math.round(y / r * 1.6), Math.round(z / r * 1.6) + seed * 31); return hyp(x, y * 1.35, z) < r * (.72 + n * .36) ? cols[(hash(Math.round(x / r * 2), seed, Math.round(z / r * 2)) * cols.length) | 0] : 0; }, [-r * 1.1, -r * .5, -r * 1.1], [r * 1.1, r, r * 1.1], r / 3.6, .8, .08);
 export const scatter = () => ({
